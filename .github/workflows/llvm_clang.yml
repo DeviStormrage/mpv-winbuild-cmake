@@ -39,7 +39,11 @@ jobs:
         with:
           path: clang_root
           key: ${{ secrets.CACHE_VERSION }}-clang_root-${{ github.run_id }}
-          restore-keys: ${{ secrets.CACHE_VERSION }}-clang_root
+          # No restore-keys: a partial cache hit sets cache-matched-key to a non-empty
+          # value, which would skip the build even when the cache is essentially empty
+          # (e.g. 1.7KB metadata from a previously failed run). Force a clean miss
+          # so the build runs whenever the exact key is not present.
+          fail-on-cache-miss: false
 
       - name: Loading x86_64 toolchain
         id: x86_64_cache
@@ -47,7 +51,7 @@ jobs:
         with:
           path: build_x86_64
           key: ${{ secrets.CACHE_VERSION }}-clang-x86_64_toolchain-${{ github.run_id }}
-          restore-keys: ${{ secrets.CACHE_VERSION }}-clang-x86_64_toolchain
+          fail-on-cache-miss: false
 
       - name: Loading x86_64_v3 toolchain
         id: x86_64_v3_cache
@@ -55,7 +59,7 @@ jobs:
         with:
           path: build_x86_64_v3
           key: ${{ secrets.CACHE_VERSION }}-clang-x86_64_v3_toolchain-${{ github.run_id }}
-          restore-keys: ${{ secrets.CACHE_VERSION }}-clang-x86_64_v3_toolchain
+          fail-on-cache-miss: false
 
       - name: Loading i686 toolchain
         id: i686_cache
@@ -63,7 +67,7 @@ jobs:
         with:
           path: build_i686
           key: ${{ secrets.CACHE_VERSION }}-clang-i686_toolchain-${{ github.run_id }}
-          restore-keys: ${{ secrets.CACHE_VERSION }}-clang-i686_toolchain
+          fail-on-cache-miss: false
 
       - name: Loading aarch64 toolchain
         id: aarch64_cache
@@ -71,7 +75,7 @@ jobs:
         with:
           path: build_aarch64
           key: ${{ secrets.CACHE_VERSION }}-clang-aarch64_toolchain-${{ github.run_id }}
-          restore-keys: ${{ secrets.CACHE_VERSION }}-clang-aarch64_toolchain
+          fail-on-cache-miss: false
 
       - name: Loading repository cache
         id: repository_cache
@@ -87,8 +91,28 @@ jobs:
         continue-on-error: true
         run: ${{ github.event.inputs.command }}
 
+      # Defensive guard: verify the clang binary actually exists after cache restore.
+      # A partial cache hit (small size) can leave the toolchain directory looking
+      # valid (cache-matched-key != '') but missing the clang binary. The build steps
+      # below would skip in that case and the build would fail later with a confusing
+      # "clang: not found" error. This guard makes the failure mode explicit and
+      # forces a rebuild when the restored toolchain is incomplete.
+      - name: Verifying restored toolchain
+        id: verify_toolchain
+        run: |
+          if [ ! -x "$PWD/clang_root/bin/clang" ] || [ ! -x "$PWD/clang_root/bin/aarch64-w64-mingw32-gcc" ]; then
+            echo "::warning::Restored clang toolchain is incomplete (missing clang or aarch64-w64-mingw32-gcc)."
+            echo "::warning::Forcing a rebuild by clearing the affected cache state."
+            rm -rf "$PWD/clang_root"
+            # Set a flag so downstream steps can detect the forced-rebuild condition.
+            echo "force_rebuild=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Toolchain verified: clang and aarch64-w64-mingw32-gcc are present."
+            echo "force_rebuild=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Building LLVM with IR Profile Instrumentation
-        if: ${{ steps.clang_root_cache.outputs.cache-matched-key == '' }}
+        if: ${{ steps.clang_root_cache.outputs.cache-matched-key == '' || steps.verify_toolchain.outputs.force_rebuild == 'true' }}
         run: |
           cmake -DTARGET_ARCH=x86_64-w64-mingw32 -DLLVM_ENABLE_PGO=GEN -DCOMPILER_TOOLCHAIN=clang -DCMAKE_INSTALL_PREFIX=$PWD/clang_root -DMINGW_INSTALL_PREFIX=$PWD/build_x86_64/x86_64-w64-mingw32 -DSINGLE_SOURCE_LOCATION=$PWD/src_packages -DRUSTUP_LOCATION=$PWD/clang_root/install_rustup -G Ninja -B build_x86_64 -S $PWD
           ninja -C build_x86_64 llvm
@@ -96,43 +120,43 @@ jobs:
           ninja -C build_x86_64 cargo-clean
 
       - name: Building x86_64 toolchain
-        if: ${{ steps.x86_64_cache.outputs.cache-matched-key == '' }}
+        if: ${{ steps.x86_64_cache.outputs.cache-matched-key == '' || steps.verify_toolchain.outputs.force_rebuild == 'true' }}
         run: |
           cmake -DTARGET_ARCH=x86_64-w64-mingw32 -DLLVM_ENABLE_PGO=GEN -DCOMPILER_TOOLCHAIN=clang -DCMAKE_INSTALL_PREFIX=$PWD/clang_root -DMINGW_INSTALL_PREFIX=$PWD/build_x86_64/x86_64-w64-mingw32 -DSINGLE_SOURCE_LOCATION=$PWD/src_packages -DRUSTUP_LOCATION=$PWD/clang_root/install_rustup -G Ninja -B build_x86_64 -S $PWD
           ninja -C build_x86_64 llvm-clang
 
       - name: Building x86_64-v3 toolchain
-        if: ${{ steps.x86_64_v3_cache.outputs.cache-matched-key == '' }}
+        if: ${{ steps.x86_64_v3_cache.outputs.cache-matched-key == '' || steps.verify_toolchain.outputs.force_rebuild == 'true' }}
         run: |
           cmake -DTARGET_ARCH=x86_64-w64-mingw32 -DLLVM_ENABLE_PGO=GEN -DCOMPILER_TOOLCHAIN=clang -DGCC_ARCH=x86-64-v3 -DCMAKE_INSTALL_PREFIX=$PWD/clang_root -DMINGW_INSTALL_PREFIX=$PWD/build_x86_64_v3/x86_64_v3-w64-mingw32 -DSINGLE_SOURCE_LOCATION=$PWD/src_packages -DRUSTUP_LOCATION=$PWD/clang_root/install_rustup -G Ninja -B build_x86_64_v3 -S $PWD
           ninja -C build_x86_64_v3 llvm-clang
 
       - name: Building i686 toolchain
-        if: ${{ steps.i686_cache.outputs.cache-matched-key == '' }}
+        if: ${{ steps.i686_cache.outputs.cache-matched-key == '' || steps.verify_toolchain.outputs.force_rebuild == 'true' }}
         run: |
           cmake -DTARGET_ARCH=i686-w64-mingw32 -DLLVM_ENABLE_PGO=GEN -DCOMPILER_TOOLCHAIN=clang -DCMAKE_INSTALL_PREFIX=$PWD/clang_root -DMINGW_INSTALL_PREFIX=$PWD/build_i686/i686-w64-mingw32 -DSINGLE_SOURCE_LOCATION=$PWD/src_packages -DRUSTUP_LOCATION=$PWD/clang_root/install_rustup -G Ninja -B build_i686 -S $PWD
           ninja -C build_i686 llvm-clang
 
       - name: Building aarch64 toolchain
-        if: ${{ steps.aarch64_cache.outputs.cache-matched-key == '' }}
+        if: ${{ steps.aarch64_cache.outputs.cache-matched-key == '' || steps.verify_toolchain.outputs.force_rebuild == 'true' }}
         run: |
           cmake -DTARGET_ARCH=aarch64-w64-mingw32 -DLLVM_ENABLE_PGO=GEN -DCOMPILER_TOOLCHAIN=clang -DCMAKE_INSTALL_PREFIX=$PWD/clang_root -DMINGW_INSTALL_PREFIX=$PWD/build_aarch64/aarch64-w64-mingw32 -DSINGLE_SOURCE_LOCATION=$PWD/src_packages -DRUSTUP_LOCATION=$PWD/clang_root/install_rustup -G Ninja -B build_aarch64 -S $PWD
           ninja -C build_aarch64 llvm-clang
 
       - name: PGO training with shaderc
-        if: ${{ steps.clang_root_cache.outputs.cache-matched-key == '' }}
+        if: ${{ steps.clang_root_cache.outputs.cache-matched-key == '' || steps.verify_toolchain.outputs.force_rebuild == 'true' }}
         run: |
           cmake -DTARGET_ARCH=x86_64-w64-mingw32 -DLLVM_ENABLE_PGO=GEN -DCLANG_PACKAGES_LTO=ON -DCOMPILER_TOOLCHAIN=clang -DCMAKE_INSTALL_PREFIX=$PWD/clang_root -DMINGW_INSTALL_PREFIX=$PWD/build_x86_64/x86_64-w64-mingw32 -DSINGLE_SOURCE_LOCATION=$PWD/src_packages -DRUSTUP_LOCATION=$PWD/clang_root/install_rustup -G Ninja -B build_x86_64 -S $PWD
           ninja -C build_x86_64 shaderc
 
       - name: Merging profraw to profdata
-        if: ${{ steps.clang_root_cache.outputs.cache-matched-key == '' }}
+        if: ${{ steps.clang_root_cache.outputs.cache-matched-key == '' || steps.verify_toolchain.outputs.force_rebuild == 'true' }}
         run: |
           llvm-profdata merge $PWD/clang_root/profiles/*.profraw -o llvm.profdata
           rm -rf $PWD/clang_root/profiles/* || true
 
       - name: Building LLVM with PGO
-        if: ${{ steps.clang_root_cache.outputs.cache-matched-key == '' }}
+        if: ${{ steps.clang_root_cache.outputs.cache-matched-key == '' || steps.verify_toolchain.outputs.force_rebuild == 'true' }}
         run: |
           cmake -DTARGET_ARCH=x86_64-w64-mingw32 -DLLVM_ENABLE_PGO=USE -DLLVM_PROFDATA_FILE="llvm.profdata" -DCOMPILER_TOOLCHAIN=clang -DCMAKE_INSTALL_PREFIX=$PWD/clang_root -DMINGW_INSTALL_PREFIX=$PWD/build_x86_64/x86_64-w64-mingw32 -DSINGLE_SOURCE_LOCATION=$PWD/src_packages -DRUSTUP_LOCATION=$PWD/clang_root/install_rustup -G Ninja -B build_x86_64 -S $PWD
           ninja -C build_x86_64 llvm
@@ -210,8 +234,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Run mpv_clang.yml
+        # In the upstream repo this dispatches the build to shinchiro/mpv-winbuild-cmake.
+        # In a fork, that endpoint is unreachable (the token doesn't have access to the
+        # upstream repo and the dispatch returns 403). For a fork we trigger the build
+        # in our own repo so the toolchain cache we just built gets used.
         run: |
-          curl -u shinchiro:$GH_TOKEN -X POST -H "Accept: application/vnd.github.v3+json" https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/actions/workflows/mpv_clang.yml/dispatches -d @- <<EOF
+          OWNER=$(echo "$GITHUB_REPOSITORY" | cut -d'/' -f1)
+          curl -u $OWNER:$GH_TOKEN -X POST -H "Accept: application/vnd.github.v3+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/mpv_clang.yml/dispatches" \
+            -d @- <<EOF
           {
             "ref": "master",
             "inputs": {
