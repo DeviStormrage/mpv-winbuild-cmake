@@ -67,5 +67,7 @@ elseif(TARGET_CPU STREQUAL "aarch64")
     set(openssl_target "mingwarm64")
     set(openssl_ec_opt "enable-ec_nistp_64_gcc_128")
     set(libvpx_target "arm64-win64-gcc")
-    set(mpv_gl "-Dgl=disabled -Degl-angle=disabled")
+    # Stremio-Snap fork: enable ANGLE-based GL for the render API (NPU upscaling pipeline).
+    # Requires D3D11 (no native desktop OpenGL on Adreno) - ANGLE translates GL -> D3D11.
+    set(mpv_gl "-Dgl=enabled -Degl-angle=enabled")
 endif()
