@@ -116,6 +116,13 @@ ExternalProject_Add(ffmpeg
         --disable-decoder=libaom_av1
         ${ffmpeg_lto}
         --extra-cflags='-Wno-error=int-conversion'
+        # libdvdread and libbluray both define file_open_default and dir_open_default
+        # in identically-named file_win32.c / dir_win32.c. When FFmpeg links both as
+        # static libraries this triggers a duplicate symbol error in newer clang
+        # versions (observed with the PGO-built toolchain in llvm_clang.yml).
+        # The symbols are functionally identical file/dir openers, so allowing
+        # the linker to fold them is the correct fix here.
+        --extra-ldflags='-Wl,--allow-multiple-definition'
         "--extra-libs='${ffmpeg_extra_libs}'" # -lstdc++ / -lc++ needs by libjxl and shaderc
     BUILD_COMMAND ${MAKE}
     INSTALL_COMMAND ${MAKE} install
